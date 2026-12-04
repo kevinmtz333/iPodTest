@@ -5,6 +5,11 @@ extension Color {
         let v = UInt64(hex, radix: 16) ?? 0
         self.init(red: Double((v >> 16) & 255) / 255, green: Double((v >> 8) & 255) / 255, blue: Double(v & 255) / 255)
     }
+    var isLight: Bool {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return 0.299 * r + 0.587 * g + 0.114 * b > 0.5
+    }
     var hex: String {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
@@ -29,19 +34,19 @@ struct ThemeEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                ColorPicker("Carcasa", selection: binding($shell), supportsOpacity: false)
-                ColorPicker("Rueda", selection: binding($wheel), supportsOpacity: false)
-                ColorPicker("Letras de la rueda", selection: binding($wheelText), supportsOpacity: false)
-                ColorPicker("Pantalla", selection: binding($screen), supportsOpacity: false)
-                ColorPicker("Texto", selection: binding($text), supportsOpacity: false)
-                ColorPicker("Selección", selection: binding($accent), supportsOpacity: false)
-                Button("Restaurar colores") {
+                ColorPicker("Body", selection: binding($shell), supportsOpacity: false)
+                ColorPicker("Wheel", selection: binding($wheel), supportsOpacity: false)
+                ColorPicker("Wheel Labels", selection: binding($wheelText), supportsOpacity: false)
+                ColorPicker("Screen", selection: binding($screen), supportsOpacity: false)
+                ColorPicker("Text", selection: binding($text), supportsOpacity: false)
+                ColorPicker("Selection", selection: binding($accent), supportsOpacity: false)
+                Button("Reset Colors") {
                     shell = "C9CCD1"; wheel = "F4F4F4"; wheelText = "77797D"
                     screen = "FFFFFF"; text = "111111"; accent = "2F7DE1"
                 }
             }
-            .navigationTitle("Colores")
-            .toolbar { Button("Listo") { dismiss() } }
+            .navigationTitle("Colors")
+            .toolbar { Button("Done") { dismiss() } }
         }
     }
 }
