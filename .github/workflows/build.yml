@@ -1,0 +1,31 @@
+name: Compilar IPA
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generar proyecto
+        run: brew install xcodegen && xcodegen generate
+      - name: Compilar sin firma
+        run: |
+          set -o pipefail
+          xcodebuild -project MiPod.xcodeproj -scheme MiPod -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tee build.log
+      - name: Empaquetar IPA
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/MiPod.app Payload/
+          zip -qry MiPod.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MiPod-ipa
+          path: MiPod.ipa
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: registro-de-error
+          path: build.log
