@@ -1,0 +1,12 @@
+MiPod - como compilar (desde Windows)
+1. En github.com crea un repositorio nuevo (privado o publico).
+2. "uploading an existing file": arrastra la carpeta Sources, project.yml y LEEME.txt. Commit.
+3. "Add file" > "Create new file", nombre: .github/workflows/build.yml
+   Abre ese archivo del ZIP con el Bloc de notas, copia y pega. Commit.
+4. Pestana Actions > "Compilar IPA" > espera a que termine.
+5. Descarga el artefacto MiPod-ipa, descomprimelo y tendras MiPod.ipa.
+Si falla, descarga "registro-de-error" y mandamelo.
+
+Uso: Importar musica > elige archivos o una carpeta.
+Eliminar playlist: manten presionada la opcion.
+En LiveContainer, si la musica se corta al bloquear, revisa los ajustes de segundo plano/multitarea.
