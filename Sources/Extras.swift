@@ -232,14 +232,14 @@ struct NowPlayingView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let side = max(40, min(geo.size.width * 0.56, (geo.size.height - 58) / 1.42))
+            let side = max(40, min(geo.size.width * 0.50, (geo.size.height - 58) / 1.42))
             VStack(spacing: 6) {
                 if showLyrics { lyrics } else { cover(side: side, width: geo.size.width) }
                 controls
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
         }
-        .padding(.horizontal, 14).padding(.vertical, 6)
+        .padding(.horizontal, 20).padding(.vertical, 6)
         .task(id: player.current?.id) {
             lines = player.current.map { Lyrics.load(for: $0) } ?? []
         }
@@ -274,8 +274,8 @@ struct NowPlayingView: View {
     }
 
     private func cover(side: CGFloat, width: CGFloat) -> some View {
-        let column = max(40, width - side - 12)
-        return HStack(alignment: .top, spacing: 12) {
+        let column = max(40, width - side - 16)
+        return HStack(alignment: .top, spacing: 16) {
             TiltedCover(track: player.current, side: side)
             VStack(alignment: .leading, spacing: 4) {
                 Marquee(text: player.current?.title ?? "Not Playing", font: .system(size: 17, weight: .bold), width: column)

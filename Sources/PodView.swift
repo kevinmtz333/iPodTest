@@ -148,10 +148,11 @@ struct PodView: View {
     private var shellBackground: some View {
         ZStack {
             Color(hex: shell)
-            LinearGradient(stops: [.init(color: .white.opacity(0.28), location: 0),
-                                   .init(color: .white.opacity(0.08), location: 0.45),
-                                   .init(color: .black.opacity(0.30), location: 1)],
+            LinearGradient(stops: [.init(color: .white.opacity(0.22), location: 0),
+                                   .init(color: .white.opacity(0.06), location: 0.45),
+                                   .init(color: .black.opacity(0.22), location: 1)],
                            startPoint: .top, endPoint: .bottom)
+            RadialGradient(colors: [.white.opacity(0.14), .clear], center: .topLeading, startRadius: 0, endRadius: 520)
             LinearGradient(stops: [.init(color: .black.opacity(0.35), location: 0),
                                    .init(color: .clear, location: 0.09),
                                    .init(color: .clear, location: 0.91),
@@ -476,7 +477,7 @@ struct PodView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .padding(.horizontal, 10).frame(height: 26)
-            .background(LinearGradient(colors: [.gray.opacity(0.12), .gray.opacity(0.32)], startPoint: .top, endPoint: .bottom))
+            .background(LinearGradient(colors: Color(hex: screen).isLight ? [.black.opacity(0.22), .black.opacity(0.42)] : [.black.opacity(0.10), .black.opacity(0.30)], startPoint: .top, endPoint: .bottom))
             stage
         }
         .foregroundStyle(Color(hex: text))
@@ -556,7 +557,22 @@ struct PodView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(hex: screen))
+        .background(
+            ZStack {
+                Color(hex: screen)
+                if level.page == .nowPlaying { nowPlayingSheen }
+            }
+        )
+    }
+
+    /// Brillo suave en la esquina superior izquierda y sombra leve abajo a la derecha, según la pantalla sea clara u oscura.
+    private var nowPlayingSheen: some View {
+        let light = Color(hex: screen).isLight
+        return ZStack {
+            RadialGradient(colors: [.white.opacity(light ? 0.55 : 0.14), .clear], center: .topLeading, startRadius: 0, endRadius: 330)
+            LinearGradient(colors: [.clear, .black.opacity(light ? 0.07 : 0.22)], startPoint: .center, endPoint: .bottomTrailing)
+        }
+        .allowsHitTesting(false)
     }
 
     private func menuList(_ list: [Item], _ sel: Int) -> some View {
@@ -645,7 +661,7 @@ struct ClickWheel: View {
             let size = geo.size.width
             ZStack {
                 Circle().fill(color)
-                    .overlay(Circle().fill(LinearGradient(colors: [.white.opacity(0.18), .black.opacity(0.08)], startPoint: .top, endPoint: .bottom)))
+                    .overlay(Circle().fill(LinearGradient(colors: [.white.opacity(0.10), .black.opacity(0.06)], startPoint: .top, endPoint: .bottom)))
                     .shadow(color: .black.opacity(0.35), radius: 5, y: 3)
                     .gesture(DragGesture(minimumDistance: 6)
                         .onChanged { v in
@@ -671,8 +687,7 @@ struct ClickWheel: View {
                 button(Image(systemName: "playpause.fill"), play).offset(y: size * 0.37)
                 Button(action: select) {
                     Circle().fill(center)
-                        .overlay(Circle().fill(LinearGradient(colors: [.black.opacity(0.22), .white.opacity(0.22)], startPoint: .top, endPoint: .bottom)))
-                        .overlay(Circle().stroke(.black.opacity(0.15), lineWidth: 1))
+                        .overlay(Circle().fill(LinearGradient(colors: [.black.opacity(0.08), .white.opacity(0.05)], startPoint: .top, endPoint: .bottom)))
                         .frame(width: size * 0.35, height: size * 0.35)
                 }
             }
