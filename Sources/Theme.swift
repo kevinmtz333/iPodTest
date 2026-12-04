@@ -26,6 +26,7 @@ struct ThemeEditor: View {
     @AppStorage("screen") private var screen = "FFFFFF"
     @AppStorage("text") private var text = "111111"
     @AppStorage("accent") private var accent = "2F7DE1"
+    @AppStorage("carousel") private var carousel = "1E1F22"
 
     private func binding(_ value: Binding<String>) -> Binding<Color> {
         Binding(get: { Color(hex: value.wrappedValue) }, set: { value.wrappedValue = $0.hex })
@@ -40,9 +41,10 @@ struct ThemeEditor: View {
                 ColorPicker("Screen", selection: binding($screen), supportsOpacity: false)
                 ColorPicker("Text", selection: binding($text), supportsOpacity: false)
                 ColorPicker("Selection", selection: binding($accent), supportsOpacity: false)
+                ColorPicker("Carousel Background", selection: binding($carousel), supportsOpacity: false)
                 Button("Reset Colors") {
                     shell = "C9CCD1"; wheel = "F4F4F4"; wheelText = "77797D"
-                    screen = "FFFFFF"; text = "111111"; accent = "2F7DE1"
+                    screen = "FFFFFF"; text = "111111"; accent = "2F7DE1"; carousel = "1E1F22"
                 }
             }
             .navigationTitle("Colors")

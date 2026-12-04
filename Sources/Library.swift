@@ -140,8 +140,9 @@ final class Library: ObservableObject {
         tracks = found.sorted { azBefore($0.title, $1.title) }
     }
 
-    func importItems(_ urls: [URL]) async {
+    func importItems(_ urls: [URL], into playlist: UUID? = nil) async {
         var songs = 0, lyrics = 0, failed = 0
+        var ids: [String] = []   // todas las canciones elegidas, ya estuvieran o no en la biblioteca
         let wanted = types.union(["lrc"])
         for url in urls {
             let access = url.startAccessingSecurityScopedResource()
@@ -158,15 +159,29 @@ final class Library: ObservableObject {
                         let data = try Data(contentsOf: file)
                         try data.write(to: target, options: .atomic)
                         lyrics += 1
-                    } else if !exists {
-                        try FileManager.default.copyItem(at: file, to: target)
-                        songs += 1
+                    } else {
+                        if !exists {
+                            try FileManager.default.copyItem(at: file, to: target)
+                            songs += 1
+                        }
+                        ids.append(file.lastPathComponent)
                     }
                 } catch { failed += 1 }
             }
         }
         await scan()
-        message = "New songs: \(songs). Lyrics: \(lyrics)" + (failed > 0 ? ". Failed: \(failed)" : "")
+        var added = 0
+        if let pid = playlist, let i = playlists.firstIndex(where: { $0.id == pid }) {
+            let known = Set(tracks.map(\.id))
+            var list = playlists[i].trackIDs
+            var have = Set(list)
+            for id in ids where known.contains(id) && !have.contains(id) {
+                list.append(id); have.insert(id); added += 1
+            }
+            playlists[i].trackIDs = list
+        }
+        message = "New songs: \(songs). Lyrics: \(lyrics)" + (playlist != nil ? ". Added to playlist: \(added)" : "")
+            + (failed > 0 ? ". Failed: \(failed)" : "")
     }
 
     private func fold(_ s: String) -> String { s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current) }

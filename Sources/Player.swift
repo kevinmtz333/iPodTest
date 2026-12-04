@@ -114,19 +114,24 @@ final class Player: ObservableObject {
         if changed || s.finished { publish() }
     }
 
+    /// Carátula de la canción actual ya lista para el sistema: se lee una sola vez por canción, así pausar o mover el tiempo no la borra.
+    private var lockArt: (id: String, art: MPMediaItemArtwork)?
+    private var lockArtTried: String?
+
     private func publish() {
         guard let t = current else { return }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info(t)
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info(t)   // incluye la carátula si ya está lista
+        guard lockArtTried != t.id else { return }
+        lockArtTried = t.id
         Task {
             guard let image = await Artwork.load(custom: nil, track: t), current?.id == t.id else { return }
-            var full = info(t)
-            full[MPMediaItemPropertyArtwork] = Artwork.lockScreen(image)
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = full
+            lockArt = (t.id, Artwork.lockScreen(image))
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info(t)
         }
     }
 
     private func info(_ t: Track) -> [String: Any] {
-        [
+        var d: [String: Any] = [
             MPMediaItemPropertyTitle: t.title,
             MPMediaItemPropertyArtist: t.artist,
             MPMediaItemPropertyAlbumTitle: t.album,
@@ -134,6 +139,8 @@ final class Player: ObservableObject {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: time,
             MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0
         ]
+        if let a = lockArt, a.id == t.id { d[MPMediaItemPropertyArtwork] = a.art }
+        return d
     }
 
     private func remote() {

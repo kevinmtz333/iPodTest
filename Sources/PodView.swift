@@ -69,6 +69,9 @@ struct PodView: View {
     @AppStorage("screen") private var screen = "FFFFFF"
     @AppStorage("text") private var text = "111111"
     @AppStorage("accent") private var accent = "2F7DE1"
+    @AppStorage("carousel") private var carousel = "1E1F22"
+    @State private var editingCovers = false
+    @State private var importPlaylist: UUID?
 
     private var page: Page { stack.last!.page }
     private var selection: Int { min(stack.last!.selection, max(0, items.count - 1)) }
@@ -103,10 +106,12 @@ struct PodView: View {
             if let key = coverKey {
                 if let url = urls.first { library.setCover(key, from: url) }
             } else {
-                Task { await library.importItems(urls) }
+                let into = importPlaylist
+                Task { await library.importItems(urls, into: into) }
             }
         }
         .sheet(isPresented: $editingTheme) { ThemeEditor() }
+        .sheet(isPresented: $editingCovers, onDismiss: { Task { await wall.refresh(tracks: library.tracks) } }) { CarouselCoversEditor() }
     }
 
     var body: some View {
@@ -126,7 +131,7 @@ struct PodView: View {
                 Button("OK") {}
             })
         .task(id: library.tracks.isEmpty) {
-            if !library.tracks.isEmpty { await wall.build(from: library.tracks) }
+            await wall.refresh(tracks: library.tracks)
         }
         .onChange(of: query) { _, q in
             results = Array(library.search(q).prefix(200))
@@ -161,7 +166,10 @@ struct PodView: View {
         return [.audio, .folder, UTType(filenameExtension: "lrc", conformingTo: .data) ?? .plainText]
     }
 
-    private func importMusic() { coverKey = nil; importing = true }
+    private func importMusic() { importPlaylist = nil; coverKey = nil; importing = true }
+
+    /// Importa música desde "Add / Remove Songs": todo lo que elijas se guarda en la biblioteca y se agrega a esa playlist.
+    private func importMusic(into playlist: UUID) { importPlaylist = playlist; coverKey = nil; importing = true }
 
     private func options(_ t: Target) { target = t; showOptions = true }
 
@@ -265,7 +273,7 @@ struct PodView: View {
         case .playlist(let id): return songItems(library.tracks(in: id))
         case .addSongs(let id):
             let chosen = Set(library.playlists.first { $0.id == id }?.trackIDs ?? [])
-            return library.tracks.map { t in
+            return [Item(title: "+ Import Music") { importMusic(into: id) }] + library.tracks.map { t in
                 Item(title: t.title, detail: chosen.contains(t.id) ? "✓" : "", art: ArtRef(track: t)) { library.toggle(t, in: id) }
             }
         case .artists:
@@ -289,6 +297,7 @@ struct PodView: View {
                     Item(title: "Normalization", detail: player.normalize ? "On" : "Off") { player.normalize.toggle() },
                     Item(title: "Gapless", detail: player.gapless ? "On" : "Off") { player.gapless.toggle() },
                     Item(title: "Colors") { editingTheme = true },
+                    Item(title: "Carousel Covers", detail: wall.customCount > 0 ? "\(wall.customCount)/16" : "Random") { editingCovers = true },
                     Item(title: "Import Music") { importMusic() },
                     Item(title: "Refresh Library") { Task { await library.scan() } }]
         case .boost:
@@ -347,7 +356,7 @@ struct PodView: View {
             let big = w * 0.55
             let small = max(w * 0.43, 125)
             ZStack(alignment: .topLeading) {
-                CoverCarousel(images: wall.images, current: player.current, paused: searchOpen)
+                CoverCarousel(images: wall.images, current: player.current, paused: searchOpen, background: Color(hex: carousel))
                     .frame(width: w * 0.45, height: h)
                     .clipped()
                     .allowsHitTesting(false)
@@ -449,7 +458,7 @@ struct PodView: View {
                 }
                 .padding(.trailing, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Text("iPod de Kevin").font(.system(size: 15, weight: .bold)).lineLimit(1).fixedSize()
+                Text("Kevin's iPod").font(.system(size: 15, weight: .bold)).lineLimit(1).fixedSize()
                 HStack(spacing: 2) {
                     if page != .nowPlaying, page != .root, player.current != nil {
                         Button { open(.nowPlaying) } label: {

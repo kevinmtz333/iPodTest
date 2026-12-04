@@ -1,6 +1,8 @@
 import SwiftUI
 import AVFoundation
 import MediaPlayer
+import ImageIO
+import UniformTypeIdentifiers
 
 enum Artwork {
     static let cache = NSCache<NSString, UIImage>()
@@ -382,24 +384,177 @@ extension Artwork {
     }
 }
 
-/// Elige una sola vez hasta 16 carátulas al azar (un álbum distinto cada una) y las deja como miniaturas listas para dibujar.
+/// Carpeta `CarouselCovers` dentro de la app (visible en Archivos): ahí viven las imágenes que eliges para el carrusel.
+enum CarouselFolder {
+    static let max = 16
+    static let imageTypes: Set<String> = ["jpg", "jpeg", "png", "heic", "webp"]
+
+    static var url: URL {
+        let u = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("CarouselCovers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }
+
+    /// Todas las imágenes de la carpeta (por nombre), aunque pasen de 16.
+    static func allFiles() -> [URL] {
+        let all = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
+        return all.filter { imageTypes.contains($0.pathExtension.lowercased()) }
+            .sorted { azBefore($0.lastPathComponent, $1.lastPathComponent) }
+    }
+
+    /// Las que usa el carrusel: las primeras 16.
+    static func files() -> [URL] { Array(allFiles().prefix(max)) }
+
+    /// Lee una imagen ya reducida (sin cargarla completa en memoria).
+    static func downsample(_ file: URL, maxPixel: CGFloat) -> UIImage? {
+        guard let src = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
+    /// Guarda una copia reducida (300 px) en la carpeta, con el nombre ordenado por hora para respetar el orden en que las agregas.
+    @discardableResult
+    static func save(_ file: URL) -> Bool {
+        guard let image = downsample(file, maxPixel: 300), let jpg = image.jpegData(compressionQuality: 0.85) else { return false }
+        let name = "\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString.prefix(4)).jpg"
+        return (try? jpg.write(to: url.appendingPathComponent(name), options: .atomic)) != nil
+    }
+}
+
+/// Imágenes del carrusel: las que elegiste (se leen al instante) o, si no hay ninguna, hasta 16 carátulas al azar de la biblioteca.
 @MainActor
 final class CoverWall: ObservableObject {
     @Published var images: [UIImage] = []
-    private var started = false
+    @Published var customCount = 0
+    private var random: [UIImage] = []
 
-    func build(from tracks: [Track]) async {
-        guard !started, !tracks.isEmpty else { return }
-        started = true
+    init() { loadCustom() }
+
+    @discardableResult
+    private func loadCustom() -> Bool {
+        let list = CarouselFolder.files().compactMap { CarouselFolder.downsample($0, maxPixel: 300) }
+        customCount = list.count
+        if !list.isEmpty { images = list }
+        return !list.isEmpty
+    }
+
+    func refresh(tracks: [Track]) async {
+        if loadCustom() { return }
+        if random.isEmpty, !tracks.isEmpty { random = await pickRandom(tracks) }
+        images = random
+    }
+
+    private func pickRandom(_ tracks: [Track]) async -> [UIImage] {
         var seen = Set<String>()
         var candidates: [Track] = []
         for t in tracks.shuffled() where seen.insert(t.album).inserted { candidates.append(t) }
         var result: [UIImage] = []
         for t in candidates.prefix(60) {
-            if result.count >= 16 { break }
+            if result.count >= CarouselFolder.max { break }
             if let image = await Artwork.thumbnail(for: t) { result.append(image) }
         }
-        images = result
+        return result
+    }
+}
+
+struct CoverThumb: View {
+    let url: URL
+    @State private var image: UIImage?
+
+    var body: some View {
+        Color.gray.opacity(0.2)
+            .aspectRatio(1, contentMode: .fit)
+            .overlay { if let image { Image(uiImage: image).resizable().scaledToFill() } }
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .task(id: url) { image = CarouselFolder.downsample(url, maxPixel: 160) }
+    }
+}
+
+/// Ajustes > Carousel Covers: elige hasta 16 imágenes (o una carpeta con imágenes) para el carrusel.
+struct CarouselCoversEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var files = CarouselFolder.files()
+    @State private var adding = false
+    @State private var note: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("Choose up to 16 images (JPG or PNG), or a folder with images. They are saved inside the app, so the carousel shows them right away. With no images, the carousel uses random covers from your library.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("\(files.count) / \(CarouselFolder.max)") {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                        ForEach(files, id: \.self) { url in
+                            CoverThumb(url: url)
+                                .overlay(alignment: .topTrailing) {
+                                    Button { remove(url) } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .symbolRenderingMode(.palette)
+                                            .foregroundStyle(.white, .black.opacity(0.6))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(2)
+                                }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                Section {
+                    Button("Add Images") { adding = true }.disabled(files.count >= CarouselFolder.max)
+                    Button("Remove All", role: .destructive) { removeAll() }.disabled(files.isEmpty)
+                }
+            }
+            .navigationTitle("Carousel Covers")
+            .toolbar { Button("Done") { dismiss() } }
+            .fileImporter(isPresented: $adding, allowedContentTypes: [.image, .folder], allowsMultipleSelection: true) { result in
+                guard case .success(let urls) = result else { return }
+                add(urls)
+            }
+            .alert(note ?? "", isPresented: Binding(get: { note != nil }, set: { if !$0 { note = nil } })) {
+                Button("OK") {}
+            }
+        }
+    }
+
+    private func add(_ urls: [URL]) {
+        var room = CarouselFolder.max - files.count
+        var skipped = 0
+        for url in urls {
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            var isDir: ObjCBool = false
+            FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+            let picked: [URL] = isDir.boolValue
+                ? ((FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil)?.allObjects as? [URL]) ?? [])
+                    .filter { CarouselFolder.imageTypes.contains($0.pathExtension.lowercased()) }
+                    .sorted { azBefore($0.lastPathComponent, $1.lastPathComponent) }
+                : [url]
+            for file in picked {
+                guard room > 0 else { skipped += 1; continue }
+                if CarouselFolder.save(file) { room -= 1 }
+            }
+        }
+        files = CarouselFolder.files()
+        if skipped > 0 { note = "Only \(CarouselFolder.max) covers fit. \(skipped) image(s) were skipped." }
+    }
+
+    private func remove(_ url: URL) {
+        try? FileManager.default.removeItem(at: url)
+        files = CarouselFolder.files()
+    }
+
+    private func removeAll() {
+        for url in CarouselFolder.allFiles() { try? FileManager.default.removeItem(at: url) }
+        files = CarouselFolder.files()
     }
 }
 
@@ -408,27 +563,28 @@ struct CoverCarousel: View {
     let images: [UIImage]
     let current: Track?
     let paused: Bool
-    private let charcoal = Color(red: 0.12, green: 0.125, blue: 0.14)
+    let background: Color
 
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width, h = geo.size.height
             let gapNear: CGFloat = 14, gapFar: CGFloat = 10
-            let c0 = min(h * 0.25, w * 0.6)        // carátula central
-            let s0 = c0 * 0.55                     // carátulas de las filas
+            let base = min(h * 0.25, w * 0.6)
+            let s0 = base * 0.55                   // carátulas de las filas
+            let c0 = base * 0.85                   // carátula central (más chica)
             let need = c0 + 4 * s0 + 2 * (gapNear + gapFar)
             let f = min(1, (h - 8) / need)
             let c = c0 * f, s = s0 * f
             let d1 = c / 2 + gapNear * f + s / 2   // distancia del centro a las filas 2 y 4
             let d2 = d1 + s + gapFar * f           // distancia del centro a las filas 1 y 5
             ZStack {
-                charcoal
+                background
                 if let t = current {
                     Art(ref: ArtRef(track: t))
                         .frame(width: c, height: c)
-                        .scaleEffect(1.35)
-                        .blur(radius: 18)
-                        .opacity(0.5)
+                        .scaleEffect(1.15)
+                        .blur(radius: 12)
+                        .opacity(0.38)
                         .position(x: w / 2, y: h / 2)
                         .id("glow" + t.id)
                         .transition(.opacity)
