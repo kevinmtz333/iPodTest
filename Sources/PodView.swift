@@ -414,7 +414,7 @@ struct PodView: View {
             let big = w * 0.55
             let small = max(w * 0.43, 125)
             ZStack(alignment: .topLeading) {
-                CoverCarousel(images: wall.images, current: player.current, paused: !player.playing || (searchOpen && searchCovered), background: Color(hex: carousel))
+                CoverCarousel(images: wall.images, current: player.current, playing: player.playing, paused: !player.playing || (searchOpen && searchCovered), background: Color(hex: carousel))
                     .frame(width: w * 0.45, height: h)
                     .clipped()
                     .allowsHitTesting(false)
@@ -708,12 +708,8 @@ struct PodView: View {
             let light = Color(hex: screen).isLight
             let lighter = i % 2 == 0
             ZStack {
-                if light {
-                    (lighter ? Color.black.opacity(0.035) : Color.black.opacity(0.07))
-                } else {
-                    (lighter ? Color.black.opacity(0.07) : Color.black.opacity(0.18))
-                }
-                LinearGradient(colors: [.white.opacity(0.05), .black.opacity(0.05)], startPoint: .top, endPoint: .bottom)
+                Color(hex: light ? (lighter ? "F7F7F7" : "EDEDED") : (lighter ? "242424" : "1A1A1A"))
+                LinearGradient(colors: [.white.opacity(0.02), .black.opacity(0.02)], startPoint: .top, endPoint: .bottom)
             }
         }
     }

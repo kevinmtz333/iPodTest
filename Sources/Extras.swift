@@ -584,6 +584,7 @@ final class CarouselClock {
 struct CoverCarousel: View {
     let images: [UIImage]
     let current: Track?
+    let playing: Bool     // en pausa, la carátula central se encoge y pierde el brillo
     let paused: Bool
     let background: Color
 
@@ -606,7 +607,8 @@ struct CoverCarousel: View {
                         .frame(width: c, height: c)
                         .scaleEffect(1.15)
                         .blur(radius: 12)
-                        .opacity(0.38)
+                        .opacity(playing ? 0.38 : 0)
+                        .animation(.easeInOut(duration: 0.35), value: playing)
                         .position(x: w / 2, y: h / 2)
                         .id("glow" + t.id)
                         .transition(.opacity)
@@ -628,6 +630,8 @@ struct CoverCarousel: View {
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                         .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.white.opacity(0.12), lineWidth: 0.5))
                         .shadow(color: .black.opacity(0.5), radius: 6, y: 3)
+                        .scaleEffect(playing ? 1 : 0.82)
+                        .animation(.easeInOut(duration: 0.35), value: playing)
                         .position(x: w / 2, y: h / 2)
                         .id(t.id)
                         .transition(.opacity)
