@@ -3,7 +3,12 @@ import MediaPlayer
 
 @MainActor
 final class Player: ObservableObject {
-    @Published var queue: [Track] = []
+    @Published var queue: [Slot] = []
+    /// Canciones agregadas a mano en "Playing Next". Se guardan aunque cierres la app.
+    @Published private(set) var upNext: [Slot] = []
+    private var restored = false
+    private var token = 0
+    private var revision = 0
     @Published var index = 0
     @Published var playing = false
     @Published var time: Double = 0
@@ -23,7 +28,7 @@ final class Player: ObservableObject {
 
     private let engine = Engine()
     private var timer: Timer?
-    var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
+    var current: Track? { queue.indices.contains(index) ? queue[index].track : nil }
 
     init() {
         try? AVAudioSession.sharedInstance().setCategory(.playback)
@@ -103,17 +108,66 @@ final class Player: ObservableObject {
     func cycleRepeat() { mode = RepeatMode(rawValue: (mode.rawValue + 1) % 3) ?? .off }
     var repeatName: String { ["Off", "All", "One"][mode.rawValue] }
 
-    func start(_ list: [Track], at i: Int) {
+    func start(_ list: [Track], at i: Int) { play(list.map { Slot(track: $0) }, at: i) }
+
+    private func play(_ list: [Slot], at i: Int) {
+        guard list.indices.contains(i) else { return }
         wasInterrupted = false
         queue = list; index = i; time = 0; playing = true
+        consume()
         try? AVAudioSession.sharedInstance().setActive(true)
-        engine.load(list.map(\.url), at: i)
+        load()
         publish()
+    }
+
+    private func load(offset: Double = 0, autoplay: Bool = true) {
+        token += 1
+        engine.load(queue, queued: upNext, at: index, token: token, offset: offset, autoplay: autoplay)
+    }
+
+    // MARK: - Playing Next
+
+    func playNext(_ track: Track) { upNext.insert(Slot(track: track, tag: UUID()), at: 0); queueChanged() }
+    func playLast(_ track: Track) { upNext.append(Slot(track: track, tag: UUID())); queueChanged() }
+    func removeQueued(_ tag: UUID) { upNext.removeAll { $0.tag == tag }; queueChanged() }
+
+    /// Reproduce ya una canción de la lista; después sigue lo que quede y luego la lista original.
+    func playQueued(_ tag: UUID) {
+        guard let slot = upNext.first(where: { $0.tag == tag }) else { return }
+        guard current != nil else { play([slot], at: 0); return }
+        let rest = queue[(index + 1)...].filter { $0.tag == nil }
+        play(Array(queue[...index]) + [slot] + rest, at: index + 1)
+    }
+
+    /// Vuelve a leer la lista guardada cuando la biblioteca está lista.
+    func restore(_ tracks: [Track]) {
+        guard !tracks.isEmpty else { return }
+        let byID = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let ids = restored ? upNext.map(\.track.id) : (UserDefaults.standard.stringArray(forKey: "upNext") ?? [])
+        let tags: [UUID?] = restored ? upNext.map(\.tag) : ids.map { _ in UUID() }
+        upNext = zip(ids, tags).compactMap { id, tag in byID[id].map { Slot(track: $0, tag: tag) } }
+        restored = true
+        queueChanged()
+    }
+
+    private func queueChanged() {
+        saveQueued()
+        engine.setQueued(upNext)
+    }
+
+    private func saveQueued() { UserDefaults.standard.set(upNext.map(\.track.id), forKey: "upNext") }
+
+    /// La canción agregada sale de la lista en cuanto empieza a sonar.
+    private func consume() {
+        guard queue.indices.contains(index), let tag = queue[index].tag,
+              upNext.contains(where: { $0.tag == tag }) else { return }
+        upNext.removeAll { $0.tag == tag }
+        saveQueued()
     }
 
     private func reload() {
         guard current != nil else { return }
-        engine.load(queue.map(\.url), at: index, offset: time, autoplay: playing)
+        load(offset: time, autoplay: playing)
     }
 
     func toggle() { playing ? pause() : resume() }
@@ -130,20 +184,28 @@ final class Player: ObservableObject {
         engine.play(); publish()
     }
     func next() {
-        if index + 1 < queue.count { start(queue, at: index + 1) }
-        else if mode == .all && !queue.isEmpty { start(queue, at: 0) }
+        if index + 1 < queue.count { play(queue, at: index + 1) }
+        else if mode == .all && !queue.isEmpty { play(queue.filter { $0.tag == nil }, at: 0) }
     }
-    func previous() { if current != nil { start(queue, at: time > 3 ? index : max(0, index - 1)) } }
+    func previous() { if current != nil { play(queue, at: time > 3 ? index : max(0, index - 1)) } }
     func seek(_ t: Double) {
         guard current != nil else { return }
         time = t; reload(); publish()
     }
 
     private func tick() {
-        guard playing, let s = engine.status() else { return }
+        guard let s = engine.status(), s.token == token else { return }
+        if s.revision != revision { revision = s.revision; queue = s.items }
+        guard playing else { return }
         let changed = s.index != index || abs(s.duration - duration) > 0.1
         index = s.index; time = s.time; duration = s.duration
-        if s.finished { playing = false; time = 0; engine.load(queue.map(\.url), at: 0, autoplay: false); index = 0 }
+        consume()
+        if s.finished {
+            playing = false; time = 0; index = 0
+            let base = queue.filter { $0.tag == nil }
+            if !base.isEmpty { queue = base }
+            load(autoplay: false)
+        }
         if changed || s.finished { publish() }
     }
 

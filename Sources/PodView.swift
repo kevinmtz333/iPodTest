@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum Page: Equatable {
-    case root, songs, playlists, playlist(UUID), addSongs(UUID), artists, artist(String), albums, album(String), nowPlaying, settings, boost
+    case root, songs, playlists, playlist(UUID), addSongs(UUID), artists, artist(String), albums, album(String), nowPlaying, upNext, settings, boost
 }
 
 struct Item {
@@ -14,19 +14,23 @@ struct Item {
     var current: Bool = false
     var icon: String? = nil
     var duration: Double? = nil
+    var track: Track? = nil     // canción sobre la que actúa el botón central mantenido
     let action: () -> Void
 }
 
 enum Target {
-    case playlist(UUID), artist(String), album(String)
+    case playlist(UUID), artist(String), album(String), queued(UUID)
     var key: String {
         switch self {
         case .playlist(let id): return "playlist:" + id.uuidString
         case .artist(let n): return "artist:" + n
         case .album(let n): return "album:" + n
+        case .queued(let id): return "queued:" + id.uuidString
         }
     }
 }
+
+struct SongMenu { let track: Track; let playlist: UUID? }
 
 struct Level { let page: Page; var selection = 0 }
 
@@ -71,6 +75,10 @@ struct PodView: View {
     @AppStorage("text") private var text = "111111"
     @AppStorage("accent") private var accent = "2F7DE1"
     @AppStorage("carousel") private var carousel = "1E1F22"
+    @AppStorage("topbar") private var topBar = ""     // vacío = barra automática
+    @State private var songMenu: SongMenu?
+    @State private var showSongMenu = false
+    @State private var adding: Track?
     @State private var editingCovers = false
     @State private var importPlaylist: UUID?
 
@@ -89,7 +97,7 @@ struct PodView: View {
                     .padding(.horizontal, 20).padding(.top, 14)
                 Spacer()
                 ClickWheel(color: Color(hex: wheel), label: Color(hex: wheelText), center: Color(hex: shell),
-                           turn: turn, select: select, menu: back,
+                           turn: turn, select: select, hold: hold, menu: back,
                            next: player.next, previous: player.previous, play: player.toggle)
                     .frame(width: min(230, geo.size.height * 0.314), height: min(230, geo.size.height * 0.314))
                     .padding(.bottom, 20)   // la rueda queda pegada abajo, más cerca de los dedos
@@ -102,6 +110,9 @@ struct PodView: View {
     private var presented: some View {
         device
         .ignoresSafeArea(.keyboard)
+        .background(Color.clear.confirmationDialog(songMenu?.track.title ?? "", isPresented: $showSongMenu, titleVisibility: .visible) { songButtons })
+        .background(Color.clear.sheet(item: $adding) { PlaylistPicker(track: $0) })
+        .onChange(of: library.tracks, initial: true) { _, tracks in player.restore(tracks) }
         .fileImporter(isPresented: $importing, allowedContentTypes: importTypes, allowsMultipleSelection: coverKey == nil) { result in
             guard case .success(let urls) = result else { return }
             if let key = coverKey {
@@ -183,6 +194,9 @@ struct PodView: View {
 
     @ViewBuilder private var optionButtons: some View {
         if let t = target {
+          if case .queued(let tag) = t {
+            Button("Remove from Playing Next", role: .destructive) { player.removeQueued(tag) }
+          } else {
             if case .playlist(let id) = t {
                 Button("Add / Remove Songs") { open(.addSongs(id)) }
                 Button("Rename") {
@@ -194,8 +208,37 @@ struct PodView: View {
             if case .playlist(let id) = t {
                 Button("Delete Playlist", role: .destructive) { deleting = id }
             }
+          }
         }
         Button("Cancel", role: .cancel) {}
+    }
+
+    @ViewBuilder private var songButtons: some View {
+        if let m = songMenu {
+            if let id = m.playlist {
+                Button("Remove from Playlist", role: .destructive) { library.toggle(m.track, in: id) }
+            }
+            Button(m.playlist == nil ? "Add to a Playlist" : "Add to Another Playlist") { adding = m.track }
+            Button("Play Next") { player.playNext(m.track) }
+            Button("Play Last") { player.playLast(m.track) }
+        }
+        Button("Cancel", role: .cancel) {}
+    }
+
+    /// Botón central mantenido: opciones de la canción seleccionada.
+    private func hold() {
+        var menu: SongMenu?
+        if page == .root, searchOpen {
+            if results.indices.contains(resultSel) { menu = SongMenu(track: results[resultSel], playlist: nil) }
+        } else if items.indices.contains(selection), let t = items[selection].track {
+            if case .playlist(let id) = page { menu = SongMenu(track: t, playlist: id) }
+            else { menu = SongMenu(track: t, playlist: nil) }
+        }
+        guard let menu else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        searchFocused = false
+        songMenu = menu
+        showSongMenu = true
     }
 
     private func deletePlaylist() {
@@ -230,6 +273,7 @@ struct PodView: View {
         case .artist(let n), .album(let n): return n
         case .albums: return "Albums"
         case .nowPlaying: return "Now Playing"
+        case .upNext: return "Playing Next"
         case .settings: return "Settings"
         case .boost: return "Boost: +\(Int(player.boost)) dB"
         }
@@ -252,7 +296,7 @@ struct PodView: View {
 
     private func songItems(_ list: [Track]) -> [Item] {
         list.enumerated().map { i, t in
-            Item(title: t.title, art: ArtRef(track: t), current: player.current?.id == t.id, duration: t.duration) {
+            Item(title: t.title, art: ArtRef(track: t), current: player.current?.id == t.id, duration: t.duration, track: t) {
                 if player.current?.id == t.id { open(.nowPlaying) }
                 else { player.start(list, at: i); showLyrics = false }
             }
@@ -270,6 +314,7 @@ struct PodView: View {
                     Item(title: "Songs", chevron: true) { open(.songs) },
                     Item(title: "Search", icon: "magnifyingglass") { toggleSearch() },
                     Item(title: "Now Playing", chevron: true) { open(.nowPlaying) },
+                    Item(title: "Playing Next", detail: player.upNext.isEmpty ? "" : "\(player.upNext.count)", chevron: true) { open(.upNext) },
                     Item(title: "Settings", chevron: true) { open(.settings) }]
         case .songs: return songItems(library.tracks)
         case .playlists:
@@ -313,6 +358,11 @@ struct PodView: View {
                     Item(title: "Decrease 1 dB") { if player.boost > 0 { player.boost = max(0, player.boost - 1) } },
                     Item(title: "Remove Boost") { if player.boost != 0 { player.boost = 0 } }]
         case .nowPlaying: return []
+        case .upNext:
+            return player.upNext.compactMap { slot in
+                guard let tag = slot.tag else { return nil }
+                return Item(title: slot.track.title, art: ArtRef(track: slot.track), more: .queued(tag), duration: slot.track.duration) { player.playQueued(tag) }
+            }
         }
     }
 
@@ -458,7 +508,7 @@ struct PodView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(Color(hex: text))
+                        .foregroundStyle(barInk)
                     } else {
                         Text(title).font(.system(size: 12)).lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -466,7 +516,7 @@ struct PodView: View {
                 }
                 .padding(.trailing, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Text("Kevin's iPod").font(.system(size: 15, weight: .bold)).lineLimit(1).fixedSize()
+                Text("Kevin's iPod").font(.system(size: 15)).lineLimit(1).fixedSize()
                 HStack(spacing: 2) {
                     if page != .nowPlaying, page != .root, player.current != nil {
                         Button { open(.nowPlaying) } label: {
@@ -478,16 +528,32 @@ struct PodView: View {
                         .buttonStyle(.plain)
                     }
                     if let t = pageTarget {
-                        Button { options(t) } label: { Image(systemName: "ellipsis").frame(width: 32, height: 22, alignment: .trailing) }
+                        Button { options(t) } label: { Image(systemName: "ellipsis").frame(width: 32, height: 22, alignment: .trailing).foregroundStyle(barInk) }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .padding(.horizontal, 10).frame(height: 26)
-            .background(LinearGradient(colors: Color(hex: screen).isLight ? [.black.opacity(0.22), .black.opacity(0.42)] : [.black.opacity(0.10), .black.opacity(0.30)], startPoint: .top, endPoint: .bottom))
+            .foregroundStyle(barInk)
+            .background(barBackground)
             stage
         }
         .foregroundStyle(Color(hex: text))
+    }
+
+    private var barInk: Color {
+        topBar.isEmpty ? Color(hex: text) : (Color(hex: topBar).isLight ? .black : .white)
+    }
+
+    @ViewBuilder private var barBackground: some View {
+        if topBar.isEmpty {
+            LinearGradient(colors: Color(hex: screen).isLight ? [.black.opacity(0.22), .black.opacity(0.42)] : [.black.opacity(0.10), .black.opacity(0.30)], startPoint: .top, endPoint: .bottom)
+        } else {
+            ZStack {
+                Color(hex: topBar)
+                LinearGradient(colors: [.white.opacity(0.10), .black.opacity(0.12)], startPoint: .top, endPoint: .bottom)
+            }
+        }
     }
 
     // MARK: - Páginas y transiciones
@@ -557,7 +623,8 @@ struct PodView: View {
             } else if level.page == .root {
                 rootSplit(list, sel)
             } else if list.isEmpty {
-                Text(target(for: level.page) == nil ? "Nothing here yet" : "No songs. Tap ⋯ above.")
+                Text(level.page == .upNext ? "Hold the center button on a song to add it." : target(for: level.page) == nil ? "Nothing here yet" : "No songs. Tap ⋯ above.")
+                    .multilineTextAlignment(.center).padding(.horizontal, 20)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 menuList(list, sel)
@@ -642,9 +709,9 @@ struct PodView: View {
             let lighter = i % 2 == 0
             ZStack {
                 if light {
-                    (lighter ? Color.white.opacity(0.5) : Color.black.opacity(0.07))
+                    (lighter ? Color.black.opacity(0.035) : Color.black.opacity(0.07))
                 } else {
-                    (lighter ? Color.white.opacity(0.10) : Color.black.opacity(0.18))
+                    (lighter ? Color.black.opacity(0.07) : Color.black.opacity(0.18))
                 }
                 LinearGradient(colors: [.white.opacity(0.05), .black.opacity(0.05)], startPoint: .top, endPoint: .bottom)
             }
@@ -656,6 +723,7 @@ struct ClickWheel: View {
     let color: Color, label: Color, center: Color
     let turn: (Int) -> Void
     let select: () -> Void
+    let hold: () -> Void
     let menu: () -> Void
     let next: () -> Void
     let previous: () -> Void
@@ -692,16 +760,50 @@ struct ClickWheel: View {
                 button(Image(systemName: "forward.end.alt.fill"), next).offset(x: size * 0.37)
                 button(Image(systemName: "backward.end.alt.fill"), previous).offset(x: -size * 0.37)
                 button(Image(systemName: "playpause.fill"), play).offset(y: size * 0.37)
-                Button(action: select) {
-                    Circle().fill(center)
-                        .overlay(Circle().fill(LinearGradient(colors: [.black.opacity(0.08), .white.opacity(0.05)], startPoint: .top, endPoint: .bottom)))
-                        .frame(width: size * 0.35, height: size * 0.35)
-                }
+                Circle().fill(center)
+                    .overlay(Circle().fill(LinearGradient(colors: [.black.opacity(0.08), .white.opacity(0.05)], startPoint: .top, endPoint: .bottom)))
+                    .frame(width: size * 0.35, height: size * 0.35)
+                    .contentShape(Circle())
+                    .onTapGesture(perform: select)
+                    .onLongPressGesture(minimumDuration: 0.45, perform: hold)
+                    .accessibilityAddTraits(.isButton)
             }
         }
     }
 
     private func button<V: View>(_ content: V, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { content.font(.system(size: 14, weight: .bold)).foregroundStyle(label).frame(width: 64, height: 54) }
+    }
+}
+
+/// Lista de playlists para agregar una canción.
+struct PlaylistPicker: View {
+    @EnvironmentObject var library: Library
+    @Environment(\.dismiss) private var dismiss
+    let track: Track
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if library.playlists.isEmpty { Text("No playlists yet. Create one in Playlists.") }
+                ForEach(library.sortedPlaylists) { p in
+                    let has = p.trackIDs.contains(track.id)
+                    Button {
+                        library.toggle(track, in: p.id)
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Text(p.name)
+                            Spacer()
+                            if has { Image(systemName: "checkmark") }
+                        }
+                    }
+                    .disabled(has)
+                }
+            }
+            .navigationTitle("Add to Playlist")
+            .toolbar { Button("Cancel") { dismiss() } }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

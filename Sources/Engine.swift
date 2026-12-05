@@ -3,6 +3,9 @@ import AudioToolbox
 
 enum RepeatMode: Int { case off, all, one }
 
+/// Un lugar en la fila de reproducción. `tag` solo lo tienen las canciones agregadas a "Playing Next".
+struct Slot { let track: Track; var tag: UUID? = nil }
+
 /// Motor de audio: convierte todo a un mismo formato y encadena bloques (gapless).
 /// La ganancia y el limitador se aplican directamente a las muestras.
 final class Engine {
@@ -17,7 +20,11 @@ final class Engine {
     private var produced = false
 
     private struct Segment { let index: Int; let start: AVAudioFramePosition; let offset: Double; let duration: Double }
-    private var urls: [URL] = []
+    private var items: [Slot] = []
+    private var token = 0          // identifica la última carga pedida
+    private var revision = 0       // cambia cuando cambia la fila
+    private var waiting: Set<UUID> = []
+    private var looped = false
     private var segments: [Segment] = []
     private var next = 0
     private var file: AVAudioFile?
@@ -34,7 +41,7 @@ final class Engine {
     private var gapless = true
     private var loudness: [String: Float] = UserDefaults.standard.dictionary(forKey: "loudness") as? [String: Float] ?? [:]
 
-    typealias Status = (index: Int, time: Double, duration: Double, finished: Bool)
+    typealias Status = (index: Int, time: Double, duration: Double, finished: Bool, items: [Slot], token: Int, revision: Int)
     private let lock = NSLock()
     private var snapshot: Status?
     private var ticker: DispatchSourceTimer?
@@ -67,23 +74,49 @@ final class Engine {
         }
     }
 
-    func load(_ list: [URL], at index: Int, offset: Double = 0, autoplay: Bool = true) {
+    func load(_ list: [Slot], queued: [Slot], at index: Int, token: Int, offset: Double = 0, autoplay: Bool = true) {
         clearSnapshot()   // hasta que la canción nueva esté lista, no hay estado que reportar
         queue.async {
             self.reset()
-            self.urls = list
+            self.items = list
+            self.token = token
             self.next = index
+            self.looped = false
+            self.waiting = Set(queued.compactMap(\.tag))
             self.openNext(offset: offset)
+            self.merge(queued)
+            if self.file == nil { self.openNext() }
             self.fill()
             if autoplay { self.start() }
         }
     }
 
+    /// Cambia las canciones de "Playing Next" sin cortar la que suena.
+    func setQueued(_ queued: [Slot]) {
+        queue.async {
+            self.waiting = Set(queued.compactMap(\.tag))
+            guard !self.segments.isEmpty else { return }
+            self.merge(queued)
+            if self.file == nil && self.next < self.items.count { self.openNext(); self.fill() }
+            self.prepareNext()
+        }
+    }
+
+    /// Lo ya abierto no se toca; después van las agregadas y luego el resto de la lista original.
+    private func merge(_ queued: [Slot]) {
+        let cut = min(next, items.count)
+        let done = items[..<cut]
+        let used = Set(done.compactMap(\.tag))
+        let fresh = queued.filter { $0.tag.map { !used.contains($0) } ?? false }
+        items = Array(done) + fresh + items[cut...].filter { $0.tag == nil }
+        revision += 1
+    }
+
     func play() { queue.async { self.start() } }
     func pause() { queue.async { _ = self.position(); self.node.pause(); self.engine.pause() } }
-    func stop() { queue.async { self.reset(); self.urls = [] } }
+    func stop() { queue.async { self.reset(); self.items = [] } }
 
-    /// (índice en la lista, segundos, duración, terminó)
+    /// (índice en la fila, segundos, duración, terminó, fila)
     func status() -> Status? {
         lock.lock(); defer { lock.unlock() }
         return snapshot
@@ -93,7 +126,7 @@ final class Engine {
         let sample = position()
         guard let s = segments.last(where: { $0.start <= sample }) ?? segments.first else { return nil }
         let time = s.offset + Double(max(0, sample - s.start)) / format.sampleRate
-        return (s.index, min(time, s.duration), s.duration, pending == 0 && file == nil && next >= urls.count)
+        return (s.index, min(time, s.duration), s.duration, pending == 0 && file == nil && next >= items.count, items, token, revision)
     }
 
     private func position() -> AVAudioFramePosition {
@@ -117,10 +150,12 @@ final class Engine {
 
     private func openNext(offset: Double = 0) {
         file = nil; converter = nil
-        while file == nil && next < urls.count {
-            let url = urls[next]
+        while file == nil && next < items.count {
+            let slot = items[next]
+            let url = slot.track.url
             let index = next
             next += 1
+            if looped, let tag = slot.tag, !waiting.contains(tag) { continue }   // ya sonó: no se repite con Repeat All
             guard let f = try? AVAudioFile(forReading: url),
                   let c = AVAudioConverter(from: f.processingFormat, to: format) else { continue }
             let rate = f.processingFormat.sampleRate
@@ -181,8 +216,8 @@ final class Engine {
                 schedule(buffer)
             } else {
                 if produced && mode == .one { next = opened }
-                else if produced && mode == .all && next >= urls.count { next = 0 }
-                if !gapless && next < urls.count, let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 66150) {
+                else if produced && mode == .all && next >= items.count { next = 0; looped = true }
+                if !gapless && next < items.count, let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 66150) {
                     silence.frameLength = silence.frameCapacity
                     if let data = silence.floatChannelData {
                         for ch in 0..<2 { data[ch].initialize(repeating: 0, count: Int(silence.frameLength)) }
@@ -252,9 +287,9 @@ final class Engine {
 
     /// Deja medida de antemano la siguiente canción.
     private func prepareNext() {
-        guard normalize, !urls.isEmpty else { return }
-        if next < urls.count { measureLater(urls[next]) }
-        else if mode == .all { measureLater(urls[0]) }
+        guard normalize, !items.isEmpty else { return }
+        if next < items.count { measureLater(items[next].track.url) }
+        else if mode == .all { measureLater(items[0].track.url) }
     }
 
     /// Volumen medio (RMS) de la canción, ignorando silencios. Se calcula una vez y se guarda.
