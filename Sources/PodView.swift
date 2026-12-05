@@ -59,6 +59,7 @@ struct PodView: View {
     @State private var leaving: Leaving?
     @StateObject private var wall = CoverWall()
     @State private var searchOpen = false
+    @State private var searchCovered = false   // true cuando el panel ya terminó de abrirse
     @State private var query = ""
     @State private var results: [Track] = []
     @State private var resultSel = 0
@@ -132,6 +133,12 @@ struct PodView: View {
             })
         .task(id: library.tracks.isEmpty) {
             await wall.refresh(tracks: library.tracks)
+        }
+        .task(id: searchOpen) {
+            searchCovered = false
+            guard searchOpen else { return }
+            try? await Task.sleep(nanoseconds: UInt64((Move.duration + 0.03) * 1_000_000_000))
+            if !Task.isCancelled { searchCovered = true }
         }
         .onChange(of: query) { _, q in
             results = Array(library.search(q).prefix(200))
@@ -357,7 +364,7 @@ struct PodView: View {
             let big = w * 0.55
             let small = max(w * 0.43, 125)
             ZStack(alignment: .topLeading) {
-                CoverCarousel(images: wall.images, current: player.current, paused: searchOpen, background: Color(hex: carousel))
+                CoverCarousel(images: wall.images, current: player.current, paused: !player.playing || (searchOpen && searchCovered), background: Color(hex: carousel))
                     .frame(width: w * 0.45, height: h)
                     .clipped()
                     .allowsHitTesting(false)

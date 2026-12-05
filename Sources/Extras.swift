@@ -233,11 +233,18 @@ struct NowPlayingView: View {
     var body: some View {
         GeometryReader { geo in
             let side = max(40, min(geo.size.width * 0.50, (geo.size.height - 58) / 1.42))
-            VStack(spacing: 6) {
-                if showLyrics { lyrics } else { cover(side: side, width: geo.size.width) }
-                controls
+            ZStack {
+                if showLyrics {
+                    VStack(spacing: 6) { lyrics; controls }
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .transition(.opacity)
+                } else {
+                    VStack(spacing: 6) { cover(side: side, width: geo.size.width); controls }
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .transition(.opacity)
+                }
             }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
+            .animation(.easeInOut(duration: 0.35), value: showLyrics)
         }
         .padding(.horizontal, 20).padding(.vertical, 6)
         .task(id: player.current?.id) {
@@ -558,6 +565,21 @@ struct CarouselCoversEditor: View {
     }
 }
 
+/// Reloj del carrusel: solo avanza mientras hay movimiento, así al reanudar sigue desde donde se quedó.
+final class CarouselClock {
+    static let shared = CarouselClock()
+    private var elapsed: Double = 0
+    private var since: Date?
+
+    func time(at date: Date) -> Double { elapsed + (since.map { max(0, date.timeIntervalSince($0)) } ?? 0) }
+
+    func run(_ moving: Bool) {
+        let now = Date()
+        if moving { if since == nil { since = now } }
+        else { elapsed = time(at: now); since = nil }
+    }
+}
+
 /// Fondo del menú principal: 4 filas de carátulas en diagonal que se desplazan despacio y, en medio, la canción actual.
 struct CoverCarousel: View {
     let images: [UIImage]
@@ -591,7 +613,7 @@ struct CoverCarousel: View {
                 }
                 if !images.isEmpty {
                     TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: paused)) { ctx in
-                        let t = ctx.date.timeIntervalSinceReferenceDate
+                        let t = CarouselClock.shared.time(at: ctx.date)
                         ZStack {
                             strip(0, size: s, y: h / 2 - d2, dir: 1, speed: 13, tilt: -6, t: t, width: w)
                             strip(1, size: s, y: h / 2 - d1, dir: -1, speed: 17, tilt: -6, t: t, width: w)
@@ -612,6 +634,9 @@ struct CoverCarousel: View {
                 }
             }
             .animation(.easeInOut(duration: 0.35), value: current?.id)
+            .onAppear { CarouselClock.shared.run(!paused) }
+            .onChange(of: paused) { _, now in CarouselClock.shared.run(!now) }
+            .onDisappear { CarouselClock.shared.run(false) }
             .overlay(alignment: .leading) {
                 LinearGradient(colors: [.black.opacity(0.35), .clear], startPoint: .leading, endPoint: .trailing)
                     .frame(width: 10)

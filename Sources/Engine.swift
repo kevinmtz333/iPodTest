@@ -23,6 +23,9 @@ final class Engine {
     private var file: AVAudioFile?
     private var converter: AVAudioConverter?
     private var level: Float = 1
+    private var applied: Float?   // última ganancia usada, para cambiar de volumen sin saltos
+    private var measuring: Set<String> = []
+    private let analysis = DispatchQueue(label: "mipod.loudness", qos: .userInitiated)
     private var scheduled: AVAudioFramePosition = 0
     private var pending = 0
     private var generation = 0
@@ -57,7 +60,10 @@ final class Engine {
     func setOptions(boostDB: Float, normalize: Bool, gapless: Bool, mode: RepeatMode) {
         queue.async {
             self.boost = pow(10, boostDB / 20)
+            let normalizeChanged = self.normalize != normalize
             self.normalize = normalize; self.gapless = gapless; self.mode = mode
+            if normalizeChanged { self.updateLevel() }
+            self.prepareNext()
         }
     }
 
@@ -119,17 +125,19 @@ final class Engine {
                   let c = AVAudioConverter(from: f.processingFormat, to: format) else { continue }
             let rate = f.processingFormat.sampleRate
             level = normalize ? normalizationGain(url) : 1
+            applied = nil
             opened = index; produced = false
             f.framePosition = min(f.length, AVAudioFramePosition(offset * rate))
             file = f; converter = c
             if segments.count > 40 { segments.removeFirst(20) }
             segments.append(Segment(index: index, start: scheduled, offset: offset, duration: Double(f.length) / rate))
         }
+        prepareNext()
     }
 
     private func readChunk() -> AVAudioPCMBuffer? {
         guard let f = file, let c = converter,
-              let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 22050) else { return nil }
+              let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4410) else { return nil }
         var error: NSError?
         let result = c.convert(to: out, error: &error) { count, state in
             guard f.framePosition < f.length,
@@ -148,10 +156,14 @@ final class Engine {
 
     /// Aplica la ganancia y evita que la señal pase del máximo: baja al instante y se recupera suave.
     private func limit(_ data: UnsafePointer<UnsafeMutablePointer<Float>>, frames: Int) {
-        let gain = level * boost
+        let target = level * boost
+        let from = applied ?? target
+        let step = (target - from) / Float(frames)
+        applied = target
         let release: Float = 1 / (0.2 * 44100)
         let left = data[0], right = data[1]
         for i in 0..<frames {
+            let gain = from + step * Float(i + 1)
             let l = left[i] * gain, r = right[i] * gain
             let peak = max(abs(l), abs(r))
             let needed: Float = peak > 0.97 ? 0.97 / peak : 1
@@ -163,7 +175,7 @@ final class Engine {
     }
 
     private func fill() {
-        while pending < 6 && file != nil {
+        while pending < 5 && file != nil {
             if let buffer = readChunk() {
                 produced = true
                 schedule(buffer)
@@ -195,28 +207,68 @@ final class Engine {
         }
     }
 
-    /// Volumen medio (RMS) de la canción, ignorando silencios. Se calcula una vez y se guarda.
+    /// Ganancia de normalización. Si la canción aún no está medida, se mide en el momento.
     private func normalizationGain(_ url: URL) -> Float {
         let key = url.lastPathComponent
-        var db = loudness[key]
-        if db == nil, let f = try? AVAudioFile(forReading: url),
-           let buffer = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 32768) {
-            var sum: Double = 0, count = 0
-            while f.framePosition < f.length, (try? f.read(into: buffer)) != nil, buffer.frameLength > 0,
-                  let data = buffer.floatChannelData {
-                var block: Double = 0
-                let n = Int(buffer.frameLength)
-                for i in 0..<n { block += Double(data[0][i] * data[0][i]) }
-                if block / Double(n) > 0.00001 { sum += block; count += n }
-            }
-            if count > 0 {
-                db = Float(10 * log10(sum / Double(count)))
-                loudness[key] = db
-                UserDefaults.standard.set(loudness, forKey: "loudness")
-            }
-        }
+        if loudness[key] == nil, let db = Self.measure(url) { store(db, key) }
+        return gain(for: loudness[key])
+    }
+
+    private func gain(for db: Float?) -> Float {
         guard let db else { return 1 }
         let correction = min(12, max(-12, -14 - db))   // objetivo: -14 dB RMS
         return pow(10, correction / 20)
+    }
+
+    private func store(_ db: Float, _ key: String) {
+        loudness[key] = db
+        UserDefaults.standard.set(loudness, forKey: "loudness")
+    }
+
+    /// Mide en segundo plano para no dejar sin audio a la canción que está sonando.
+    private func measureLater(_ url: URL) {
+        let key = url.lastPathComponent
+        guard loudness[key] == nil, !measuring.contains(key) else { return }
+        measuring.insert(key)
+        analysis.async { [weak self] in
+            let db = Self.measure(url)
+            self?.queue.async {
+                guard let self else { return }
+                self.measuring.remove(key)
+                guard let db else { return }
+                self.store(db, key)
+                if self.normalize, self.file?.url.lastPathComponent == key { self.level = self.gain(for: db) }
+            }
+        }
+    }
+
+    /// Al activar o desactivar Normalization con una canción sonando.
+    private func updateLevel() {
+        guard let url = file?.url else { return }
+        if !normalize { level = 1 }
+        else if let db = loudness[url.lastPathComponent] { level = gain(for: db) }
+        else { measureLater(url) }
+    }
+
+    /// Deja medida de antemano la siguiente canción.
+    private func prepareNext() {
+        guard normalize, !urls.isEmpty else { return }
+        if next < urls.count { measureLater(urls[next]) }
+        else if mode == .all { measureLater(urls[0]) }
+    }
+
+    /// Volumen medio (RMS) de la canción, ignorando silencios. Se calcula una vez y se guarda.
+    private static func measure(_ url: URL) -> Float? {
+        guard let f = try? AVAudioFile(forReading: url),
+              let buffer = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 32768) else { return nil }
+        var sum: Double = 0, count = 0
+        while f.framePosition < f.length, (try? f.read(into: buffer)) != nil, buffer.frameLength > 0,
+              let data = buffer.floatChannelData {
+            var block: Double = 0
+            let n = Int(buffer.frameLength)
+            for i in 0..<n { block += Double(data[0][i] * data[0][i]) }
+            if block / Double(n) > 0.00001 { sum += block; count += n }
+        }
+        return count > 0 ? Float(10 * log10(sum / Double(count))) : nil
     }
 }

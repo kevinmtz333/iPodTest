@@ -35,8 +35,14 @@ final class Player: ObservableObject {
         }
         let center = NotificationCenter.default
         center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-            let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
-            if began { Task { @MainActor in self?.pause() } }
+            let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let raw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let should = AVAudioSession.InterruptionOptions(rawValue: raw).contains(.shouldResume)
+            if type == AVAudioSession.InterruptionType.began.rawValue {
+                Task { @MainActor in self?.interrupted() }
+            } else if type == AVAudioSession.InterruptionType.ended.rawValue, should {
+                Task { @MainActor in await self?.resumeAfterInterruption() }
+            }
         }
         center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let lost = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
@@ -44,6 +50,29 @@ final class Player: ObservableObject {
         }
         center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.reload() }
+        }
+    }
+
+    /// true solo si la música sonaba cuando entró la llamada y nadie la ha pausado o cambiado después.
+    private var wasInterrupted = false
+
+    private func interrupted() {
+        guard playing else { return }
+        pause()
+        wasInterrupted = true
+    }
+
+    /// Al colgar, iOS puede tardar un momento en devolver el audio: se intenta varias veces.
+    private func resumeAfterInterruption() async {
+        for _ in 0..<5 {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard wasInterrupted else { return }
+            if (try? AVAudioSession.sharedInstance().setActive(true)) != nil {
+                wasInterrupted = false
+                playing = true
+                reload(); publish()
+                return
+            }
         }
     }
 
@@ -56,9 +85,7 @@ final class Player: ObservableObject {
         UserDefaults.standard.set(normalize, forKey: "normalize")
         UserDefaults.standard.set(gapless, forKey: "gapless")
         UserDefaults.standard.set(mode.rawValue, forKey: "repeat")
-        if let s = engine.status(), playing { index = s.index; time = s.time }
-        sendOptions()
-        reload()
+        sendOptions()   // sin recargar la canción: el motor aplica los cambios sobre la marcha
     }
 
     private func applyVolume() { engine.setVolume(wheelUsesSystem ? 1 : Float(appVolume)) }
@@ -77,6 +104,7 @@ final class Player: ObservableObject {
     var repeatName: String { ["Off", "All", "One"][mode.rawValue] }
 
     func start(_ list: [Track], at i: Int) {
+        wasInterrupted = false
         queue = list; index = i; time = 0; playing = true
         try? AVAudioSession.sharedInstance().setActive(true)
         engine.load(list.map(\.url), at: i)
@@ -89,9 +117,14 @@ final class Player: ObservableObject {
     }
 
     func toggle() { playing ? pause() : resume() }
-    func pause() { guard playing else { return }; playing = false; engine.pause(); publish() }
+    func pause() {
+        wasInterrupted = false
+        guard playing else { return }
+        playing = false; engine.pause(); publish()
+    }
     func resume() {
         guard current != nil else { return }
+        wasInterrupted = false
         playing = true
         try? AVAudioSession.sharedInstance().setActive(true)
         engine.play(); publish()
